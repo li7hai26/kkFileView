@@ -95,14 +95,18 @@ jobs:
             TAGS="${TAGS},ghcr.io/${OWNER}/kkfileview:latest"
           fi
 
+          ACR_ENABLED="false"
           if [ -n "${ALIYUN_ACR_USER_NAME}" ] && [ -n "${ALIYUN_ACR_PASSWORD}" ]; then
+            ACR_ENABLED="true"
             TAGS="${TAGS},${ACR_NAMESPACE}/kkfileview:${IMAGE_TAG}"
             if [ "${PUSH_LATEST}" = "true" ]; then
               TAGS="${TAGS},${ACR_NAMESPACE}/kkfileview:latest"
             fi
           fi
 
+          DOCKERHUB_ENABLED="false"
           if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            DOCKERHUB_ENABLED="true"
             DH_USER=$(echo "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')
             TAGS="${TAGS},${DH_USER}/kkfileview:${IMAGE_TAG}"
             if [ "${PUSH_LATEST}" = "true" ]; then
@@ -112,7 +116,9 @@ jobs:
 
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "Building version=${VERSION}"
+          echo "acr_enabled=${ACR_ENABLED}" >> "$GITHUB_OUTPUT"
+          echo "dockerhub_enabled=${DOCKERHUB_ENABLED}" >> "$GITHUB_OUTPUT"
+          echo "Building version=${VERSION}, acr=${ACR_ENABLED}, dockerhub=${DOCKERHUB_ENABLED}"
           echo "Target tags: ${TAGS}"
 
       - name: Set up QEMU
@@ -129,7 +135,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Log in to Aliyun ACR
-        if: ${{ secrets.ALIYUN_ACR_USER_NAME != '' && secrets.ALIYUN_ACR_PASSWORD != '' }}
+        if: steps.meta.outputs.acr_enabled == 'true'
         uses: docker/login-action@v3
         with:
           registry: registry.cn-shanghai.aliyuncs.com
@@ -137,7 +143,7 @@ jobs:
           password: ${{ secrets.ALIYUN_ACR_PASSWORD }}
 
       - name: Log in to Docker Hub
-        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        if: steps.meta.outputs.dockerhub_enabled == 'true'
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
