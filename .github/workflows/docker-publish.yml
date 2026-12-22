@@ -1,4 +1,4 @@
-name: Build and Push Multi-Arch Docker Image to GHCR
+name: Build and Push Multi-Arch Docker Image
 
 on:
   push:
@@ -16,6 +16,11 @@ on:
         required: false
         default: true
         type: boolean
+      acr_namespace:
+        description: 'Aliyun ACR registry/namespace'
+        required: false
+        default: 'registry.cn-shanghai.aliyuncs.com/srih-infra'
+        type: string
 
 permissions:
   contents: read
@@ -65,9 +70,15 @@ jobs:
         working-directory: src
         run: mvn -B package -Dmaven.test.skip=true
 
-      - name: Extract version and image metadata
+      - name: Extract version and image tags
         id: meta
         working-directory: src
+        env:
+          ALIYUN_ACR_USER_NAME: ${{ secrets.ALIYUN_ACR_USER_NAME }}
+          ALIYUN_ACR_PASSWORD: ${{ secrets.ALIYUN_ACR_PASSWORD }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          ACR_NAMESPACE: ${{ inputs.acr_namespace || 'registry.cn-shanghai.aliyuncs.com/srih-infra' }}
         run: |
           VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
           OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
@@ -78,17 +89,31 @@ jobs:
             IMAGE_TAG="${GITHUB_REF_NAME}"
             PUSH_LATEST="true"
           fi
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
-          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "push_latest=${PUSH_LATEST}" >> "$GITHUB_OUTPUT"
 
           TAGS="ghcr.io/${OWNER}/kkfileview:${IMAGE_TAG}"
           if [ "${PUSH_LATEST}" = "true" ]; then
             TAGS="${TAGS},ghcr.io/${OWNER}/kkfileview:latest"
           fi
+
+          if [ -n "${ALIYUN_ACR_USER_NAME}" ] && [ -n "${ALIYUN_ACR_PASSWORD}" ]; then
+            TAGS="${TAGS},${ACR_NAMESPACE}/kkfileview:${IMAGE_TAG}"
+            if [ "${PUSH_LATEST}" = "true" ]; then
+              TAGS="${TAGS},${ACR_NAMESPACE}/kkfileview:latest"
+            fi
+          fi
+
+          if [ -n "${DOCKERHUB_USERNAME}" ] && [ -n "${DOCKERHUB_TOKEN}" ]; then
+            DH_USER=$(echo "${DOCKERHUB_USERNAME}" | tr '[:upper:]' '[:lower:]')
+            TAGS="${TAGS},${DH_USER}/kkfileview:${IMAGE_TAG}"
+            if [ "${PUSH_LATEST}" = "true" ]; then
+              TAGS="${TAGS},${DH_USER}/kkfileview:latest"
+            fi
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "Building version=${VERSION}, tags=${TAGS}"
+          echo "Building version=${VERSION}"
+          echo "Target tags: ${TAGS}"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -102,6 +127,21 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Log in to Aliyun ACR
+        if: ${{ secrets.ALIYUN_ACR_USER_NAME != '' && secrets.ALIYUN_ACR_PASSWORD != '' }}
+        uses: docker/login-action@v3
+        with:
+          registry: registry.cn-shanghai.aliyuncs.com
+          username: ${{ secrets.ALIYUN_ACR_USER_NAME }}
+          password: ${{ secrets.ALIYUN_ACR_PASSWORD }}
+
+      - name: Log in to Docker Hub
+        if: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push multi-arch Docker image
         uses: docker/build-push-action@v6
