@@ -1,0 +1,119 @@
+name: Build and Push Multi-Arch Docker Image to GHCR
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream kkFileView tag or ref to build (e.g. v5.0.3)'
+        required: true
+        default: 'v5.0.3'
+        type: string
+      push_latest:
+        description: 'Also tag and push as latest'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout workflow repository
+        uses: actions/checkout@v4
+        with:
+          path: workflow-repo
+
+      - name: Checkout kkFileView source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event_name == 'workflow_dispatch' && 'kekingcn/kkFileView' || github.repository }}
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          path: src
+
+      - name: Prepare Dockerfile and .dockerignore
+        run: |
+          cp workflow-repo/Dockerfile.multiarch src/Dockerfile.multiarch
+          cat << 'EOF' > src/.dockerignore
+          .git
+          .github
+          doc
+          tests
+          server/src
+          server/target/*.zip
+          server/target/*.jar
+          server/target/*.jar.original
+          server/target/classes
+          server/target/maven-archiver
+          server/target/maven-status
+          EOF
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: 'maven'
+
+      - name: Build kkFileView with Maven
+        working-directory: src
+        run: mvn -B package -Dmaven.test.skip=true
+
+      - name: Extract version and image metadata
+        id: meta
+        working-directory: src
+        run: |
+          VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
+          OWNER=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            IMAGE_TAG="${{ inputs.tag }}"
+            PUSH_LATEST="${{ inputs.push_latest }}"
+          else
+            IMAGE_TAG="${GITHUB_REF_NAME}"
+            PUSH_LATEST="true"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "owner=${OWNER}" >> "$GITHUB_OUTPUT"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "push_latest=${PUSH_LATEST}" >> "$GITHUB_OUTPUT"
+
+          TAGS="ghcr.io/${OWNER}/kkfileview:${IMAGE_TAG}"
+          if [ "${PUSH_LATEST}" = "true" ]; then
+            TAGS="${TAGS},ghcr.io/${OWNER}/kkfileview:latest"
+          fi
+          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
+          echo "Building version=${VERSION}, tags=${TAGS}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push multi-arch Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: src
+          file: src/Dockerfile.multiarch
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            KKFILEVIEW_VERSION=${{ steps.meta.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
